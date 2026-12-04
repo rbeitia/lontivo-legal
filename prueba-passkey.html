@@ -22,19 +22,25 @@
   .res { margin: 10px 0 0; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
   .ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
   textarea { width:100%; min-height: 220px; font: 13px/1.4 ui-monospace, Menlo, monospace; padding:10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); }
-  input { font: inherit; width:100%; padding:10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); margin: 4px 0 10px; }
+  input, select { font: inherit; width:100%; padding:10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); margin: 4px 0 10px; }
   label { font-size: 14px; }
 </style>
 </head>
 <body>
 <main>
   <h1>Prueba de passkey</h1>
+  <p class="mut">Versión 3 de la página.</p>
   <p>Comprueba si este dispositivo y este gestor de contraseñas pueden derivar una clave de cifrado a partir de una passkey, sin ningún servidor.</p>
   <p class="mut">Esta página no envía nada a ningún sitio y no carga nada de terceros. Guarda en este navegador solo el identificador de la passkey de prueba y un texto cifrado de ejemplo. La passkey que crea es de usar y tirar: bórrala al terminar.</p>
 
   <section>
-    <label for="mgr">¿Dónde vas a guardar la passkey en esta prueba? (1Password, Contraseñas de Apple…)</label>
-    <input id="mgr" autocomplete="off" placeholder="Escríbelo aquí">
+    <label for="mgr">¿Dónde está guardada la passkey de esta prueba?</label>
+    <select id="mgr">
+      <option value="">Elige una opción</option>
+      <option>1Password</option>
+      <option>Contraseñas de Apple</option>
+      <option>Otro gestor</option>
+    </select>
     <h2>1. Crear la passkey de prueba</h2>
     <button id="b1">Crear passkey</button>
     <div class="res" id="r1"></div>
@@ -97,6 +103,30 @@
     const h = hex(d.slice(37, 53));
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   }
+  // La norma dice que la clave llega como ArrayBuffer. Algunas extensiones de gestores la devuelven
+  // en otra forma (texto en base64url, lista de numeros, objeto): se acepta y se anota cual.
+  function toBytes(x) {
+    if (x == null) return { bytes: null, form: 'nada' };
+    const tag = Object.prototype.toString.call(x);
+    if (tag === '[object ArrayBuffer]') return { bytes: new Uint8Array(x), form: 'ArrayBuffer' };
+    if (ArrayBuffer.isView(x)) return { bytes: new Uint8Array(x.buffer, x.byteOffset, x.byteLength), form: tag.slice(8, -1) };
+    try {
+      if (typeof x === 'string') {
+        if (/^[0-9a-fA-F]{64}$/.test(x)) return { bytes: Uint8Array.from(x.match(/../g), (h) => parseInt(h, 16)), form: 'texto hexadecimal' };
+        return { bytes: unb64u(x.replace(/=+$/, '')), form: 'texto base64' };
+      }
+      if (Array.isArray(x)) return { bytes: Uint8Array.from(x), form: 'lista de numeros' };
+      if (typeof x === 'object') {
+        const keys = Object.keys(x);
+        if (keys.length > 0 && keys.every((k) => /^\d+$/.test(k))) {
+          return { bytes: Uint8Array.from(keys.sort((a, b) => a - b).map((k) => x[k])), form: 'objeto con indices' };
+        }
+        if (x.data && (Array.isArray(x.data) || typeof x.data === 'string')) { const r = toBytes(x.data); return { bytes: r.bytes, form: `objeto.data > ${r.form}` }; }
+        return { bytes: null, form: `objeto no reconocido (${tag}; claves: ${keys.slice(0, 6).join(',') || 'ninguna'})` };
+      }
+    } catch (e) { return { bytes: null, form: `${typeof x} ilegible (${e.name})` }; }
+    return { bytes: null, form: typeof x };
+  }
   const saltA = () => sha(enc.encode('lontivo-prueba-prf-v1 A'));
   const saltB = () => sha(enc.encode('lontivo-prueba-prf-v1 B'));
 
@@ -110,6 +140,7 @@
   function show(id, lines) {
     const el = $(id); el.textContent = '';
     for (const [text, kind] of lines) {
+      if (!text) continue;
       const s = document.createElement('div'); s.textContent = text; if (kind) s.className = kind; el.appendChild(s);
     }
   }
@@ -146,8 +177,9 @@
     const cred = await navigator.credentials.get({ publicKey: opts });
     if (!mem.credId) { mem.credId = b64u(cred.rawId); store.set(KEY_ID, mem.credId); }
     const ext = cred.getClientExtensionResults();
-    const out = ext && ext.prf && ext.prf.results && ext.prf.results.first;
-    return { out: out || null, attachment: cred.authenticatorAttachment || null, usedStoredId: Boolean(opts.allowCredentials) };
+    const raw = ext && ext.prf && ext.prf.results ? ext.prf.results.first : undefined;
+    const n = toBytes(raw);
+    return { out: n.bytes, form: n.form, prfPresent: Boolean(ext && ext.prf), attachment: cred.authenticatorAttachment || null, usedStoredId: Boolean(opts.allowCredentials) };
   }
 
   $('b1').onclick = async () => {
@@ -168,12 +200,14 @@
       const r = cred.response;
       let aaguid = null;
       try { if (typeof r.getAuthenticatorData === 'function') aaguid = aaguidOf(r.getAuthenticatorData()); } catch { /* nada */ }
-      const first = ext && ext.prf && ext.prf.results && ext.prf.results.first;
+      const firstN = toBytes(ext && ext.prf && ext.prf.results ? ext.prf.results.first : undefined);
+      const first = firstN.bytes;
       state.create = {
         name: `prueba-lontivo-${tag}`,
         prfEnabled: ext && ext.prf ? ext.prf.enabled === true : false,
         prfExtensionPresent: Boolean(ext && ext.prf),
         outputAtCreation: Boolean(first),
+        outputFormAtCreation: firstN.form,
         fingerprintAtCreation: first ? await fingerprint(first) : null,
         attachment: cred.authenticatorAttachment || null,
         transports: typeof r.getTransports === 'function' ? r.getTransports() : null,
@@ -192,13 +226,13 @@
   $('b2').onclick = async () => {
     try {
       const a = await assertion(saltA);
-      if (!a.out) { state.get1 = { output: false, attachment: a.attachment }; show('r2', [['El gestor ha firmado, pero no ha devuelto ninguna clave. Con este gestor no funciona.', 'bad']]); summary(); return; }
+      if (!a.out) { state.get1 = { output: false, form: a.form, prfPresent: a.prfPresent, attachment: a.attachment }; show('r2', [[a.form === 'nada' ? 'El gestor ha firmado, pero no ha devuelto ninguna clave. Con este gestor no funciona.' : `El gestor ha devuelto algo que la página no sabe leer: ${a.form}. Copia el resultado igualmente.`, 'bad']]); summary(); return; }
       const key = await aesKey(a.out);
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(PLAIN));
       mem.ct = `${b64u(iv)}.${b64u(ct)}`; store.set(KEY_CT, mem.ct);
-      state.get1 = { output: true, bytes: a.out.byteLength, fingerprint: await fingerprint(a.out), attachment: a.attachment, usedStoredId: a.usedStoredId };
-      show('r2', [['Clave derivada y texto de ejemplo cifrado.', 'ok'], [`Huella: ${state.get1.fingerprint}`, null]]);
+      state.get1 = { output: true, bytes: a.out.byteLength, form: a.form, fingerprint: await fingerprint(a.out), attachment: a.attachment, usedStoredId: a.usedStoredId };
+      show('r2', [['Clave derivada y texto de ejemplo cifrado.', 'ok'], [`Huella: ${state.get1.fingerprint}`, null], a.out.byteLength === 32 ? ['', null] : [`Aviso: la clave mide ${a.out.byteLength} bytes y se esperaban 32.`, 'bad'], a.form === 'ArrayBuffer' ? ['', null] : [`Nota: el gestor la entrega como ${a.form}, no en la forma que marca la norma. La aplicación tendrá que aceptarlo.`, null]]);
     } catch (e) { show('r2', fail('derivar-1', e)); }
     summary();
   };
@@ -206,7 +240,7 @@
   $('b3').onclick = async () => {
     try {
       const a = await assertion(saltA);
-      if (!a.out) { state.get2 = { output: false }; show('r3', [['No ha devuelto ninguna clave.', 'bad']]); summary(); return; }
+      if (!a.out) { state.get2 = { output: false, form: a.form }; show('r3', [['No ha devuelto ninguna clave.', 'bad']]); summary(); return; }
       const fp = await fingerprint(a.out);
       let decrypted = null;
       if (mem.ct) {
@@ -217,7 +251,7 @@
         } catch { decrypted = false; }
       }
       const same = state.get1 && state.get1.fingerprint ? state.get1.fingerprint === fp : null;
-      state.get2 = { output: true, fingerprint: fp, sameAsFirst: same, decrypted };
+      state.get2 = { output: true, form: a.form, fingerprint: fp, sameAsFirst: same, decrypted };
       show('r3', [
         [`Huella: ${fp}`, null],
         same === null ? ['No hay una primera derivación en esta sesión con la que comparar.', null] : [same ? 'La clave es la misma que la primera vez.' : 'La clave NO coincide con la primera vez.', same ? 'ok' : 'bad'],
@@ -230,7 +264,7 @@
   $('b4').onclick = async () => {
     try {
       const a = await assertion(saltB);
-      if (!a.out) { state.get4 = { output: false }; show('r4', [['No ha devuelto ninguna clave.', 'bad']]); summary(); return; }
+      if (!a.out) { state.get4 = { output: false, form: a.form }; show('r4', [['No ha devuelto ninguna clave.', 'bad']]); summary(); return; }
       const fp = await fingerprint(a.out);
       const ref = (state.get2 && state.get2.fingerprint) || (state.get1 && state.get1.fingerprint) || null;
       const different = ref ? ref !== fp : null;
@@ -241,12 +275,13 @@
   };
 
   function summary() {
-    const s = { prueba: 'lontivo-passkey-v1', gestorDeclarado: $('mgr').value.trim() || null, entorno: state.env, crear: state.create, derivar1: state.get1, derivar2: state.get2, otraEntrada: state.get4, errores: state.errors, passkeyGuardadaEnEsteNavegador: Boolean(mem.credId) };
+    const s = { prueba: 'lontivo-passkey-v3', gestorDeclarado: $('mgr').value.trim() || null, entorno: state.env, crear: state.create, derivar1: state.get1, derivar2: state.get2, otraEntrada: state.get4, errores: state.errors, passkeyGuardadaEnEsteNavegador: Boolean(mem.credId) };
     $('out').value = JSON.stringify(s, null, 1);
   }
-  $('mgr').addEventListener('input', summary);
+  $('mgr').addEventListener('change', summary);
   $('b5').onclick = async () => {
     summary();
+    if (!$('mgr').value.trim()) { $('mgr').focus(); $('b5').textContent = 'Elige arriba dónde está guardada y vuelve a pulsar'; return; }
     try { await navigator.clipboard.writeText($('out').value); $('b5').textContent = 'Copiado'; }
     catch { $('out').focus(); $('out').select(); $('b5').textContent = 'Selecciónalo y cópialo a mano'; }
   };
