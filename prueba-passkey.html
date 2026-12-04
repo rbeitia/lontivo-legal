@@ -29,7 +29,7 @@
 <body>
 <main>
   <h1>Prueba de passkey</h1>
-  <p class="mut">Versión 3 de la página.</p>
+  <p class="mut">Versión 4 de la página.</p>
   <p>Comprueba si este dispositivo y este gestor de contraseñas pueden derivar una clave de cifrado a partir de una passkey, sin ningún servidor.</p>
   <p class="mut">Esta página no envía nada a ningún sitio y no carga nada de terceros. Guarda en este navegador solo el identificador de la passkey de prueba y un texto cifrado de ejemplo. La passkey que crea es de usar y tirar: bórrala al terminar.</p>
 
@@ -179,7 +179,7 @@
     const ext = cred.getClientExtensionResults();
     const raw = ext && ext.prf && ext.prf.results ? ext.prf.results.first : undefined;
     const n = toBytes(raw);
-    return { out: n.bytes, form: n.form, prfPresent: Boolean(ext && ext.prf), attachment: cred.authenticatorAttachment || null, usedStoredId: Boolean(opts.allowCredentials) };
+    return { out: n.bytes, form: n.form, passkey: await fingerprint(cred.rawId), prfPresent: Boolean(ext && ext.prf), attachment: cred.authenticatorAttachment || null, usedStoredId: Boolean(opts.allowCredentials) };
   }
 
   $('b1').onclick = async () => {
@@ -204,6 +204,7 @@
       const first = firstN.bytes;
       state.create = {
         name: `prueba-lontivo-${tag}`,
+        passkey: await fingerprint(cred.rawId),
         prfEnabled: ext && ext.prf ? ext.prf.enabled === true : false,
         prfExtensionPresent: Boolean(ext && ext.prf),
         outputAtCreation: Boolean(first),
@@ -216,6 +217,7 @@
       const c = state.create;
       show('r1', [
         ['Passkey creada.', 'ok'],
+        [`Huella de la passkey: ${c.passkey}`, null],
         [c.prfEnabled ? 'El gestor dice que admite la derivación de claves.' : 'El gestor NO ha confirmado que admita la derivación de claves.', c.prfEnabled ? 'ok' : 'bad'],
         [c.outputAtCreation ? 'Ha devuelto una clave ya al crear.' : 'No ha devuelto clave al crear (es habitual; sigue con el paso 2).', null],
       ]);
@@ -226,13 +228,13 @@
   $('b2').onclick = async () => {
     try {
       const a = await assertion(saltA);
-      if (!a.out) { state.get1 = { output: false, form: a.form, prfPresent: a.prfPresent, attachment: a.attachment }; show('r2', [[a.form === 'nada' ? 'El gestor ha firmado, pero no ha devuelto ninguna clave. Con este gestor no funciona.' : `El gestor ha devuelto algo que la página no sabe leer: ${a.form}. Copia el resultado igualmente.`, 'bad']]); summary(); return; }
+      if (!a.out) { state.get1 = { output: false, form: a.form, passkey: a.passkey, prfPresent: a.prfPresent, attachment: a.attachment }; show('r2', [[a.form === 'nada' ? 'El gestor ha firmado, pero no ha devuelto ninguna clave. Con este gestor no funciona.' : `El gestor ha devuelto algo que la página no sabe leer: ${a.form}. Copia el resultado igualmente.`, 'bad']]); summary(); return; }
       const key = await aesKey(a.out);
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(PLAIN));
       mem.ct = `${b64u(iv)}.${b64u(ct)}`; store.set(KEY_CT, mem.ct);
-      state.get1 = { output: true, bytes: a.out.byteLength, form: a.form, fingerprint: await fingerprint(a.out), attachment: a.attachment, usedStoredId: a.usedStoredId };
-      show('r2', [['Clave derivada y texto de ejemplo cifrado.', 'ok'], [`Huella: ${state.get1.fingerprint}`, null], a.out.byteLength === 32 ? ['', null] : [`Aviso: la clave mide ${a.out.byteLength} bytes y se esperaban 32.`, 'bad'], a.form === 'ArrayBuffer' ? ['', null] : [`Nota: el gestor la entrega como ${a.form}, no en la forma que marca la norma. La aplicación tendrá que aceptarlo.`, null]]);
+      state.get1 = { output: true, bytes: a.out.byteLength, form: a.form, passkey: a.passkey, fingerprint: await fingerprint(a.out), attachment: a.attachment, usedStoredId: a.usedStoredId };
+      show('r2', [['Clave derivada y texto de ejemplo cifrado.', 'ok'], [`Huella de la clave: ${state.get1.fingerprint}`, null], [`Huella de la passkey: ${a.passkey}`, null], a.out.byteLength === 32 ? ['', null] : [`Aviso: la clave mide ${a.out.byteLength} bytes y se esperaban 32.`, 'bad'], a.form === 'ArrayBuffer' ? ['', null] : [`Nota: el gestor la entrega como ${a.form}, no en la forma que marca la norma. La aplicación tendrá que aceptarlo.`, null]]);
     } catch (e) { show('r2', fail('derivar-1', e)); }
     summary();
   };
@@ -251,9 +253,10 @@
         } catch { decrypted = false; }
       }
       const same = state.get1 && state.get1.fingerprint ? state.get1.fingerprint === fp : null;
-      state.get2 = { output: true, form: a.form, fingerprint: fp, sameAsFirst: same, decrypted };
+      state.get2 = { output: true, form: a.form, passkey: a.passkey, fingerprint: fp, sameAsFirst: same, decrypted };
       show('r3', [
-        [`Huella: ${fp}`, null],
+        [`Huella de la clave: ${fp}`, null],
+        [`Huella de la passkey: ${a.passkey}`, null],
         same === null ? ['No hay una primera derivación en esta sesión con la que comparar.', null] : [same ? 'La clave es la misma que la primera vez.' : 'La clave NO coincide con la primera vez.', same ? 'ok' : 'bad'],
         decrypted === null ? ['No hay texto cifrado guardado en este navegador.', null] : [decrypted ? 'El texto de ejemplo se ha descifrado bien.' : 'El texto de ejemplo NO se ha podido descifrar.', decrypted ? 'ok' : 'bad'],
       ]);
@@ -268,14 +271,14 @@
       const fp = await fingerprint(a.out);
       const ref = (state.get2 && state.get2.fingerprint) || (state.get1 && state.get1.fingerprint) || null;
       const different = ref ? ref !== fp : null;
-      state.get4 = { output: true, fingerprint: fp, differentFromFirst: different };
+      state.get4 = { output: true, passkey: a.passkey, fingerprint: fp, differentFromFirst: different };
       show('r4', [different === null ? ['Sin derivación anterior con la que comparar.', null] : [different ? 'Con otra entrada sale otra clave, como debe ser.' : 'Sale la MISMA clave con otra entrada: no es correcto.', different ? 'ok' : 'bad']]);
     } catch (e) { show('r4', fail('derivar-otra', e)); }
     summary();
   };
 
   function summary() {
-    const s = { prueba: 'lontivo-passkey-v3', gestorDeclarado: $('mgr').value.trim() || null, entorno: state.env, crear: state.create, derivar1: state.get1, derivar2: state.get2, otraEntrada: state.get4, errores: state.errors, passkeyGuardadaEnEsteNavegador: Boolean(mem.credId) };
+    const s = { prueba: 'lontivo-passkey-v4', gestorDeclarado: $('mgr').value.trim() || null, entorno: state.env, crear: state.create, derivar1: state.get1, derivar2: state.get2, otraEntrada: state.get4, errores: state.errors, passkeyGuardadaEnEsteNavegador: Boolean(mem.credId) };
     $('out').value = JSON.stringify(s, null, 1);
   }
   $('mgr').addEventListener('change', summary);
